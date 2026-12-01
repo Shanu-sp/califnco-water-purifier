@@ -37,11 +37,14 @@ if (!fs.existsSync(SERVICE_ACCOUNT_PATH)) {
 
 const CLOUD_NAME = process.env.CLOUDINARY_CLOUD_NAME;
 const UPLOAD_PRESET = process.env.CLOUDINARY_UPLOAD_PRESET;
+const CLOUDINARY_API_KEY = process.env.CLOUDINARY_API_KEY;
+const CLOUDINARY_API_SECRET = process.env.CLOUDINARY_API_SECRET;
 const CF_ACCOUNT_ID = process.env.CF_ACCOUNT_ID;
 const CF_API_TOKEN = process.env.CF_API_TOKEN;
+const POLLINATIONS_API_KEY = process.env.POLLINATIONS_API_KEY;
 
-if (!CLOUD_NAME || !UPLOAD_PRESET) {
-  console.error('❌ Missing CLOUDINARY_CLOUD_NAME or CLOUDINARY_UPLOAD_PRESET in scripts/.env');
+if (!CLOUD_NAME || (!UPLOAD_PRESET && (!CLOUDINARY_API_KEY || !CLOUDINARY_API_SECRET))) {
+  console.error('❌ Missing Cloudinary credentials in scripts/.env');
   process.exit(1);
 }
 
@@ -62,7 +65,7 @@ async function generateImageBuffer(prompt, seedStr) {
         Authorization: `Bearer ${CF_API_TOKEN}`,
         'Content-Type': 'application/json',
       },
-      body: JSON.stringify({ prompt, num_steps: 4 }),
+      body: JSON.stringify({ prompt, steps: 4 }),
     });
     if (res.ok) {
       const json = await res.json();
@@ -73,10 +76,14 @@ async function generateImageBuffer(prompt, seedStr) {
     console.warn('⚠️ Cloudflare AI fallback triggered:', res.status);
   }
 
-  // 2. Fallback: Pollinations.ai public generator
+  // 2. Pollinations authenticated unified gateway (gen.pollinations.ai) or fallback
   const seed = parseInt(crypto.createHash('md5').update(seedStr).digest('hex').slice(0, 6), 16);
-  const pollUrl = `https://image.pollinations.ai/prompt/${encodeURIComponent(prompt)}?width=800&height=800&nologo=true&seed=${seed}`;
-  const res = await fetch(pollUrl);
+  const pollUrl = POLLINATIONS_API_KEY
+    ? `https://gen.pollinations.ai/image/${encodeURIComponent(prompt)}?model=flux&width=800&height=800&nologo=true&seed=${seed}`
+    : `https://image.pollinations.ai/prompt/${encodeURIComponent(prompt)}?width=800&height=800&nologo=true&seed=${seed}`;
+  const res = await fetch(pollUrl, {
+    headers: POLLINATIONS_API_KEY ? { Authorization: `Bearer ${POLLINATIONS_API_KEY}` } : undefined,
+  });
   if (!res.ok) {
     throw new Error(`Image generation failed (${res.status}) for prompt: ${prompt}`);
   }
@@ -87,10 +94,21 @@ async function generateImageBuffer(prompt, seedStr) {
 async function uploadToCloudinary(buffer, mime, publicId) {
   const form = new FormData();
   const blob = new Blob([buffer], { type: mime });
+  const folder = 'califnco-products';
   form.append('file', blob, `${publicId}.jpg`);
-  form.append('upload_preset', UPLOAD_PRESET);
-  form.append('folder', 'califnco-products');
+  form.append('folder', folder);
   form.append('public_id', publicId);
+
+  if (CLOUDINARY_API_KEY && CLOUDINARY_API_SECRET) {
+    const timestamp = Math.floor(Date.now() / 1000);
+    const toSign = `folder=${folder}&public_id=${publicId}&timestamp=${timestamp}${CLOUDINARY_API_SECRET}`;
+    const signature = crypto.createHash('sha1').update(toSign).digest('hex');
+    form.append('api_key', CLOUDINARY_API_KEY);
+    form.append('timestamp', String(timestamp));
+    form.append('signature', signature);
+  } else {
+    form.append('upload_preset', UPLOAD_PRESET);
+  }
 
   const res = await fetch(`https://api.cloudinary.com/v1_1/${CLOUD_NAME}/image/upload`, {
     method: 'POST',

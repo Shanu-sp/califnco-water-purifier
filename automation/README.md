@@ -65,7 +65,7 @@ Create a new Scenario on **[make.com](https://www.make.com/)** and set **Schedul
 **Option B (Cloudflare Workers AI FLUX — 10,000 free Neurons/day):**
 - **URL:** `https://api.cloudflare.com/client/v4/accounts/YOUR_CF_ACCOUNT_ID/ai/run/@cf/black-forest-labs/flux-1-schnell`
 - **Method:** `POST`, Header `Authorization: Bearer YOUR_CF_TOKEN`
-- **Body:** `{"prompt": "Clean commercial studio product photo of {{1.product_name}}, modern white countertop, crisp lighting", "num_steps": 4}`
+- **Body:** `{"prompt": "Clean commercial studio product photo of {{1.product_name}}, modern white countertop, crisp lighting", "steps": 4}`
 
 ### Module 5: HTTP — *Make a request* (Upload to Cloudinary for Public HTTPS URL)
 - **URL:** `https://api.cloudinary.com/v1_1/YOUR_CLOUD_NAME/image/upload`
