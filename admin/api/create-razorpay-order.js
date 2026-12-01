@@ -1,7 +1,6 @@
-import type { VercelRequest, VercelResponse } from '@vercel/node';
 import { applyCors, getAdminServices, verifyBearerUser } from './_lib/firebaseAdmin.js';
 
-export default async function handler(req: VercelRequest, res: VercelResponse) {
+export default async function handler(req, res) {
   if (applyCors(req, res)) return;
   if (req.method !== 'POST') {
     return res.status(405).json({ error: 'Method not allowed' });
@@ -15,8 +14,8 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       return res.status(500).json({ error: 'Razorpay test keys are not configured on server.' });
     }
 
-    const body = req.body as { items?: { productId: string; quantity: number }[] };
-    if (!Array.isArray(body?.items) || body.items.length === 0) {
+    const body = req.body || {};
+    if (!Array.isArray(body.items) || body.items.length === 0) {
       return res.status(400).json({ error: 'Cart items are required.' });
     }
 
@@ -35,7 +34,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       if (!prodSnap.exists) {
         return res.status(404).json({ error: `Product not found: ${item.productId}` });
       }
-      const prod = prodSnap.data()!;
+      const prod = prodSnap.data();
       if (!prod.isActive || Number(prod.stock) < qty) {
         return res.status(400).json({ error: `Insufficient stock for ${prod.name}` });
       }
@@ -59,7 +58,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       }),
     });
 
-    const rzpOrder = (await rzpRes.json()) as { id?: string; error?: { description?: string } };
+    const rzpOrder = await rzpRes.json();
     if (!rzpRes.ok || !rzpOrder.id) {
       return res.status(502).json({
         error: rzpOrder?.error?.description || 'Failed to create Razorpay test order.',

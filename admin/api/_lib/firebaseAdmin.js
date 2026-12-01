@@ -1,7 +1,6 @@
-import { cert, getApp, getApps, initializeApp, type ServiceAccount } from 'firebase-admin/app';
+import { cert, getApp, getApps, initializeApp } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
 import { FieldValue, getFirestore } from 'firebase-admin/firestore';
-import type { VercelRequest, VercelResponse } from '@vercel/node';
 
 function initFirebaseAdmin() {
   if (getApps().length > 0) return getApp();
@@ -11,7 +10,7 @@ function initFirebaseAdmin() {
     throw new Error('Missing FIREBASE_SERVICE_ACCOUNT_JSON environment variable.');
   }
 
-  const serviceAccount = JSON.parse(rawJson) as ServiceAccount;
+  const serviceAccount = JSON.parse(rawJson);
   return initializeApp({
     credential: cert(serviceAccount),
   });
@@ -26,9 +25,9 @@ export function getAdminServices() {
   };
 }
 
-export function applyCors(req: VercelRequest, res: VercelResponse): boolean {
+export function applyCors(req, res) {
   res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
+  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
   if (req.method === 'OPTIONS') {
     res.status(204).end();
@@ -37,7 +36,7 @@ export function applyCors(req: VercelRequest, res: VercelResponse): boolean {
   return false;
 }
 
-export async function verifyBearerUser(req: VercelRequest) {
+export async function verifyBearerUser(req) {
   const header = req.headers.authorization || '';
   const token = header.startsWith('Bearer ') ? header.slice(7).trim() : '';
   if (!token) {

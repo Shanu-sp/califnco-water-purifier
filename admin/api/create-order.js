@@ -1,26 +1,7 @@
 import crypto from 'node:crypto';
-import type { VercelRequest, VercelResponse } from '@vercel/node';
 import { applyCors, getAdminServices, verifyBearerUser } from './_lib/firebaseAdmin.js';
 
-interface RequestPayload {
-  items?: { productId: string; quantity: number }[];
-  shippingAddress?: {
-    fullName: string;
-    phone: string;
-    street: string;
-    city: string;
-    state: string;
-    pincode: string;
-    lat?: number;
-    lng?: number;
-  };
-  paymentMethod?: 'razorpay_test' | 'cod';
-  razorpayOrderId?: string;
-  razorpayPaymentId?: string;
-  razorpaySignature?: string;
-}
-
-export default async function handler(req: VercelRequest, res: VercelResponse) {
+export default async function handler(req, res) {
   if (applyCors(req, res)) return;
   if (req.method !== 'POST') {
     return res.status(405).json({ error: 'Method not allowed' });
@@ -28,9 +9,9 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
   try {
     const decoded = await verifyBearerUser(req);
-    const body = req.body as RequestPayload;
+    const body = req.body || {};
 
-    if (!Array.isArray(body?.items) || body.items.length === 0) {
+    if (!Array.isArray(body.items) || body.items.length === 0) {
       return res.status(400).json({ error: 'Order must contain at least one item.' });
     }
     const addr = body.shippingAddress;
@@ -39,7 +20,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     }
 
     const paymentMethod = body.paymentMethod === 'razorpay_test' ? 'razorpay_test' : 'cod';
-    let paymentStatus: 'paid' | 'pending' = 'pending';
+    let paymentStatus = 'pending';
 
     if (paymentMethod === 'razorpay_test') {
       const secret = process.env.RAZORPAY_KEY_SECRET || '';
@@ -65,7 +46,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     const { adminDb, FieldValue } = getAdminServices();
     const orderNumber = `ORD-${Date.now().toString().slice(-6)}`;
 
-    let expoPushToken: string | undefined;
+    let expoPushToken;
     let totalAmount = 0;
 
     const orderRef = adminDb.collection('orders').doc();
@@ -76,12 +57,12 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       if (!userSnap.exists) {
         throw new Error('User profile does not exist.');
       }
-      const user = userSnap.data()!;
+      const user = userSnap.data();
       const isApprovedDealer = user.role === 'dealer' && user.dealerStatus === 'approved';
       expoPushToken = user.expoPushToken;
 
       const resolvedItems = [];
-      for (const reqItem of body.items!) {
+      for (const reqItem of body.items) {
         const qty = Math.floor(Number(reqItem.quantity));
         if (!reqItem.productId || qty <= 0) {
           throw new Error('Invalid item quantity.');
@@ -91,7 +72,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         if (!prodSnap.exists) {
           throw new Error(`Product ${reqItem.productId} not found.`);
         }
-        const prod = prodSnap.data()!;
+        const prod = prodSnap.data();
         const currentStock = Number(prod.stock || 0);
         if (!prod.isActive || currentStock < qty) {
           throw new Error(`Insufficient stock for ${prod.name}.`);
