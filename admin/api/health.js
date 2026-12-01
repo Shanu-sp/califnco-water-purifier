@@ -1,7 +1,5 @@
-import { applyCors } from './_lib/firebaseAdmin.js';
-
-export default async function handler(req, res) {
-  if (applyCors(req, res)) return;
+export default function handler(req, res) {
+  res.setHeader('Access-Control-Allow-Origin', '*');
   return res.status(200).json({
     ok: true,
     hasServiceAccount: Boolean(process.env.FIREBASE_SERVICE_ACCOUNT_JSON),
