@@ -1,0 +1,169 @@
+import crypto from 'node:crypto';
+import type { VercelRequest, VercelResponse } from '@vercel/node';
+import { applyCors, getAdminServices, verifyBearerUser } from './_lib/firebaseAdmin.js';
+
+interface RequestPayload {
+  items?: { productId: string; quantity: number }[];
+  shippingAddress?: {
+    fullName: string;
+    phone: string;
+    street: string;
+    city: string;
+    state: string;
+    pincode: string;
+    lat?: number;
+    lng?: number;
+  };
+  paymentMethod?: 'razorpay_test' | 'cod';
+  razorpayOrderId?: string;
+  razorpayPaymentId?: string;
+  razorpaySignature?: string;
+}
+
+export default async function handler(req: VercelRequest, res: VercelResponse) {
+  if (applyCors(req, res)) return;
+  if (req.method !== 'POST') {
+    return res.status(405).json({ error: 'Method not allowed' });
+  }
+
+  try {
+    const decoded = await verifyBearerUser(req);
+    const body = req.body as RequestPayload;
+
+    if (!Array.isArray(body?.items) || body.items.length === 0) {
+      return res.status(400).json({ error: 'Order must contain at least one item.' });
+    }
+    const addr = body.shippingAddress;
+    if (!addr?.fullName || !addr?.phone || !addr?.street || !addr?.city || !addr?.pincode) {
+      return res.status(400).json({ error: 'Complete shipping address is required.' });
+    }
+
+    const paymentMethod = body.paymentMethod === 'razorpay_test' ? 'razorpay_test' : 'cod';
+    let paymentStatus: 'paid' | 'pending' = 'pending';
+
+    if (paymentMethod === 'razorpay_test') {
+      const secret = process.env.RAZORPAY_KEY_SECRET || '';
+      if (!secret) {
+        return res.status(500).json({ error: 'Razorpay secret not configured on server.' });
+      }
+      if (!body.razorpayOrderId || !body.razorpayPaymentId || !body.razorpaySignature) {
+        return res.status(400).json({ error: 'Missing Razorpay verification fields.' });
+      }
+      const expected = crypto
+        .createHmac('sha256', secret)
+        .update(`${body.razorpayOrderId}|${body.razorpayPaymentId}`)
+        .digest('hex');
+
+      const sigBuf = Buffer.from(body.razorpaySignature, 'utf8');
+      const expBuf = Buffer.from(expected, 'utf8');
+      if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
+        return res.status(400).json({ error: 'Razorpay signature verification failed.' });
+      }
+      paymentStatus = 'paid';
+    }
+
+    const { adminDb, FieldValue } = getAdminServices();
+    const orderNumber = `ORD-${Date.now().toString().slice(-6)}`;
+
+    let expoPushToken: string | undefined;
+    let totalAmount = 0;
+
+    const orderRef = adminDb.collection('orders').doc();
+
+    await adminDb.runTransaction(async (tx) => {
+      const userRef = adminDb.collection('users').doc(decoded.uid);
+      const userSnap = await tx.get(userRef);
+      if (!userSnap.exists) {
+        throw new Error('User profile does not exist.');
+      }
+      const user = userSnap.data()!;
+      const isApprovedDealer = user.role === 'dealer' && user.dealerStatus === 'approved';
+      expoPushToken = user.expoPushToken;
+
+      const resolvedItems = [];
+      for (const reqItem of body.items!) {
+        const qty = Math.floor(Number(reqItem.quantity));
+        if (!reqItem.productId || qty <= 0) {
+          throw new Error('Invalid item quantity.');
+        }
+        const prodRef = adminDb.collection('products').doc(reqItem.productId);
+        const prodSnap = await tx.get(prodRef);
+        if (!prodSnap.exists) {
+          throw new Error(`Product ${reqItem.productId} not found.`);
+        }
+        const prod = prodSnap.data()!;
+        const currentStock = Number(prod.stock || 0);
+        if (!prod.isActive || currentStock < qty) {
+          throw new Error(`Insufficient stock for ${prod.name}.`);
+        }
+
+        const unitPrice = isApprovedDealer ? Number(prod.wholesalePrice) : Number(prod.retailPrice);
+        const lineTotal = unitPrice * qty;
+        totalAmount += lineTotal;
+
+        resolvedItems.push({
+          productId: prodSnap.id,
+          name: prod.name,
+          imageUrl: prod.imageUrl,
+          qty,
+          unitPrice,
+          lineTotal,
+        });
+
+        tx.update(prodRef, {
+          stock: currentStock - qty,
+          updatedAt: FieldValue.serverTimestamp(),
+        });
+      }
+
+      tx.set(orderRef, {
+        orderNumber,
+        userId: decoded.uid,
+        userName: user.name || decoded.name || addr.fullName,
+        userEmail: user.email || decoded.email || '',
+        userRole: isApprovedDealer ? 'dealer' : 'customer',
+        items: resolvedItems,
+        totalAmount,
+        shippingAddress: addr,
+        paymentMethod,
+        paymentStatus,
+        ...(body.razorpayOrderId ? { razorpayOrderId: body.razorpayOrderId } : {}),
+        ...(body.razorpayPaymentId ? { razorpayPaymentId: body.razorpayPaymentId } : {}),
+        orderStatus: 'placed',
+        createdAt: FieldValue.serverTimestamp(),
+        updatedAt: FieldValue.serverTimestamp(),
+      });
+
+      const notifRef = adminDb.collection('notifications').doc();
+      tx.set(notifRef, {
+        userId: decoded.uid,
+        title: `Order ${orderNumber} Placed`,
+        body: `Your order of ₹${totalAmount.toLocaleString('en-IN')} has been received.`,
+        type: 'order',
+        read: false,
+        createdAt: FieldValue.serverTimestamp(),
+      });
+    });
+
+    if (expoPushToken && expoPushToken.startsWith('ExponentPushToken[')) {
+      fetch('https://exp.host/--/api/v2/push/send', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          to: expoPushToken,
+          title: `Order ${orderNumber} Confirmed`,
+          body: `Total ₹${totalAmount.toLocaleString('en-IN')} is now syncing with Califnco.`,
+        }),
+      }).catch(() => {});
+    }
+
+    return res.status(200).json({
+      orderId: orderRef.id,
+      orderNumber,
+      totalAmount,
+    });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'Order creation failed';
+    return res.status(400).json({ error: message });
+  }
+}

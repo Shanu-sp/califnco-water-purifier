@@ -6,7 +6,8 @@ import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const require = createRequire(path.join(__dirname, '../admin/package.json'));
-const admin = require('firebase-admin');
+const { initializeApp, cert } = require('firebase-admin/app');
+const { getFirestore, FieldValue } = require('firebase-admin/firestore');
 
 const SERVICE_ACCOUNT_PATH = path.join(__dirname, 'serviceAccountKey.json');
 const CATALOG_PATH = path.join(__dirname, 'products-catalog.json');
@@ -45,11 +46,11 @@ if (!CLOUD_NAME || !UPLOAD_PRESET) {
 }
 
 const serviceAccount = JSON.parse(fs.readFileSync(SERVICE_ACCOUNT_PATH, 'utf8'));
-admin.initializeApp({
-  credential: admin.credential.cert(serviceAccount),
+initializeApp({
+  credential: cert(serviceAccount),
 });
 
-const db = admin.firestore();
+const db = getFirestore();
 
 async function generateImageBuffer(prompt, seedStr) {
   // 1. Prefer Cloudflare Workers AI (FLUX.1-schnell) if configured
@@ -135,7 +136,7 @@ async function main() {
 
   // Step 2: Batch write all 54 products to Firestore
   const batch = db.batch();
-  const now = admin.firestore.FieldValue.serverTimestamp();
+  const now = FieldValue.serverTimestamp();
   let seededCount = 0;
 
   for (const p of products) {
