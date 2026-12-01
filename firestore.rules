@@ -1,0 +1,92 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function userExists() {
+      return exists(/databases/$(database)/documents/users/$(request.auth.uid));
+    }
+
+    function userData() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+
+    function isAdmin() {
+      return isSignedIn() && userExists() && userData().role == 'admin';
+    }
+
+    // Users:
+    // - Self can read/update safe profile fields only (never role or dealerStatus)
+    // - Self can create only as customer (dealerStatus: none) or pending dealer
+    // - Only admin can approve/reject dealers or read all users
+    match /users/{uid} {
+      allow read: if isOwner(uid) || isAdmin();
+
+      allow create: if isOwner(uid)
+        && request.resource.data.uid == request.auth.uid
+        && (
+          (request.resource.data.role == 'customer' && request.resource.data.dealerStatus == 'none')
+          || (request.resource.data.role == 'dealer' && request.resource.data.dealerStatus == 'pending')
+        );
+
+      allow update: if isAdmin()
+        || (
+          isOwner(uid)
+          && !request.resource.data.diff(resource.data).affectedKeys().hasAny([
+            'uid', 'role', 'dealerStatus', 'createdAt'
+          ])
+        );
+
+      allow delete: if isAdmin();
+    }
+
+    // Products:
+    // - Active products readable for storefront catalog; admin can read/write all
+    match /products/{productId} {
+      allow read: if resource.data.isActive == true || isAdmin();
+      allow create, update, delete: if isAdmin();
+    }
+
+    // Orders:
+    // - Created exclusively via trusted Vercel /api/create-order (firebase-admin bypasses rules)
+    //   so client cannot spoof prices, wholesale discounts, or paymentStatus.
+    // - Users can read only their own orders; admin can read all and update orderStatus.
+    match /orders/{orderId} {
+      allow read: if isAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
+      allow create: if false;
+      allow update: if isAdmin();
+      allow delete: if false;
+    }
+
+    // Service Bookings:
+    // - Users can create their own with initial status 'requested' and read their own
+    // - Admin can read all and update status
+    match /serviceBookings/{bookingId} {
+      allow read: if isAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
+      allow create: if isSignedIn()
+        && request.resource.data.userId == request.auth.uid
+        && request.resource.data.status == 'requested';
+      allow update, delete: if isAdmin();
+    }
+
+    // Notifications:
+    // - Users can read their own and mark 'read' only; admin writes/manages
+    match /notifications/{notifId} {
+      allow read: if isAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
+      allow create, delete: if isAdmin();
+      allow update: if isAdmin()
+        || (
+          isSignedIn()
+          && resource.data.userId == request.auth.uid
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['read'])
+        );
+    }
+  }
+}
