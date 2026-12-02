@@ -9,6 +9,7 @@ import {
 } from 'firebase/auth';
 import { doc, onSnapshot, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
 import { auth, db } from '@/src/config/firebase';
+import { registerForPushNotificationsSafe } from '@/src/services/notifications';
 import { UserProfile } from '@/src/types';
 
 interface RegisterCustomerInput {
@@ -73,7 +74,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         userRef,
         (snap) => {
           if (snap.exists()) {
-            setProfile(snap.data() as UserProfile);
+            const data = snap.data() as UserProfile;
+            setProfile(data);
+            if (!data.expoPushToken) {
+              registerForPushNotificationsSafe().then((token) => {
+                if (token) {
+                  updateDoc(userRef, { expoPushToken: token }).catch(() => {});
+                }
+              });
+            }
           } else {
             setProfile(null);
           }

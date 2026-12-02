@@ -176,6 +176,30 @@ export default async function handler(req, res) {
       }).catch(() => {});
     }
 
+    const emailServiceId = process.env.EMAILJS_SERVICE_ID;
+    const emailTemplateId = process.env.EMAILJS_TEMPLATE_ID;
+    const emailPublicKey = process.env.EMAILJS_PUBLIC_KEY;
+    const emailPrivateKey = process.env.EMAILJS_PRIVATE_KEY;
+    if (emailServiceId && emailTemplateId && emailPublicKey && decoded.email) {
+      fetch('https://api.emailjs.com/api/v1.0/email/send', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          service_id: emailServiceId,
+          template_id: emailTemplateId,
+          user_id: emailPublicKey,
+          ...(emailPrivateKey ? { accessToken: emailPrivateKey } : {}),
+          template_params: {
+            to_name: addr.fullName,
+            to_email: decoded.email,
+            order_number: orderNumber,
+            total_amount: `₹${totalAmount.toLocaleString('en-IN')}`,
+            payment_status: paymentStatus.toUpperCase(),
+          },
+        }),
+      }).catch(() => {});
+    }
+
     return res.status(200).json({
       orderId: orderRef.id,
       orderNumber,
