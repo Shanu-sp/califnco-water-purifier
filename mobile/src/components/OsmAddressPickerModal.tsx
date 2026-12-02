@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Modal,
@@ -17,6 +17,10 @@ export interface PickedLocation {
   lat: number;
   lng: number;
   formattedAddress?: string;
+  street?: string;
+  city?: string;
+  state?: string;
+  pincode?: string;
 }
 
 interface OsmAddressPickerModalProps {
@@ -27,6 +31,48 @@ interface OsmAddressPickerModalProps {
   onConfirm: (loc: PickedLocation) => void;
 }
 
+interface ParsedAddress {
+  formattedAddress: string;
+  street: string;
+  city: string;
+  state: string;
+  pincode: string;
+}
+
+function parseNominatimAddress(
+  addr: Record<string, string> | undefined,
+  displayName?: string
+): ParsedAddress {
+  if (!addr) {
+    return {
+      formattedAddress: displayName || '',
+      street: displayName || '',
+      city: '',
+      state: '',
+      pincode: '',
+    };
+  }
+  const streetParts = [
+    addr.house_number,
+    addr.road || addr.pedestrian || addr.residential,
+    addr.neighbourhood || addr.suburb || addr.quarter || addr.village,
+  ].filter(Boolean);
+  const city =
+    addr.city || addr.town || addr.municipality || addr.state_district || addr.county || '';
+  const state = addr.state || '';
+  const pincode = addr.postcode || '';
+  const street = streetParts.join(', ') || addr.amenity || addr.building || city || '';
+  const formattedAddress = [street, city, state, pincode].filter(Boolean).join(', ');
+
+  return {
+    formattedAddress: formattedAddress || displayName || '',
+    street,
+    city,
+    state,
+    pincode,
+  };
+}
+
 export function OsmAddressPickerModal({
   visible,
   initialLat = 19.076,
@@ -35,13 +81,16 @@ export function OsmAddressPickerModal({
   onConfirm,
 }: OsmAddressPickerModalProps) {
   const { colors } = useTheme();
+  const webViewRef = useRef<WebView>(null);
+
   const [coords, setCoords] = useState<{ lat: number; lng: number }>({
     lat: initialLat,
     lng: initialLng,
   });
   const [searchQuery, setSearchQuery] = useState('');
   const [searching, setSearching] = useState(false);
-  const [pickedLabel, setPickedLabel] = useState('');
+  const [resolving, setResolving] = useState(false);
+  const [parsedAddr, setParsedAddr] = useState<ParsedAddress | null>(null);
 
   const mapHtml = `
 <!DOCTYPE html>
@@ -57,16 +106,20 @@ export function OsmAddressPickerModal({
   <div id="map"></div>
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
   <script>
-    const map = L.map('map').setView([${coords.lat}, ${coords.lng}], 13);
+    const map = L.map('map').setView([${initialLat}, ${initialLng}], 14);
     L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
       maxZoom: 19,
       attribution: '&copy; OpenStreetMap'
     }).addTo(map);
-    let marker = L.marker([${coords.lat}, ${coords.lng}], { draggable: true }).addTo(map);
+    let marker = L.marker([${initialLat}, ${initialLng}], { draggable: true }).addTo(map);
 
     function emit(lat, lng) {
       window.ReactNativeWebView.postMessage(JSON.stringify({ lat, lng }));
     }
+    window.movePin = function(lat, lng) {
+      marker.setLatLng([lat, lng]);
+      map.setView([lat, lng], 15);
+    };
     map.on('click', function(e) {
       marker.setLatLng(e.latlng);
       emit(e.latlng.lat, e.latlng.lng);
@@ -79,14 +132,56 @@ export function OsmAddressPickerModal({
 </body>
 </html>`;
 
+  const reverseGeocode = async (lat: number, lng: number) => {
+    setResolving(true);
+    try {
+      const geoapifyKey = process.env.EXPO_PUBLIC_GEOAPIFY_API_KEY?.trim();
+      if (geoapifyKey) {
+        const res = await fetch(
+          `https://api.geoapify.com/v1/geocode/reverse?lat=${lat}&lon=${lng}&apiKey=${geoapifyKey}`
+        );
+        const json = await res.json();
+        const props = json?.features?.[0]?.properties;
+        if (props) {
+          const street = [props.housenumber, props.street, props.suburb].filter(Boolean).join(', ');
+          setParsedAddr({
+            formattedAddress: props.formatted || street || '',
+            street: street || props.address_line1 || '',
+            city: props.city || props.county || '',
+            state: props.state || '',
+            pincode: props.postcode || '',
+          });
+          return;
+        }
+      }
+
+      const res = await fetch(
+        `https://nominatim.openstreetmap.org/reverse?format=jsonv2&addressdetails=1&lat=${lat}&lon=${lng}`,
+        { headers: { 'User-Agent': 'CalifncoPureWaterApp/1.0' } }
+      );
+      const data = (await res.json()) as {
+        display_name?: string;
+        address?: Record<string, string>;
+      };
+      setParsedAddr(parseNominatimAddress(data.address, data.display_name));
+    } catch {
+      setParsedAddr(null);
+    } finally {
+      setResolving(false);
+    }
+  };
+
   const handleMessage = (event: WebViewMessageEvent) => {
     try {
       const parsed = JSON.parse(event.nativeEvent.data) as { lat: number; lng: number };
       if (typeof parsed.lat === 'number' && typeof parsed.lng === 'number') {
-        setCoords({ lat: Number(parsed.lat.toFixed(6)), lng: Number(parsed.lng.toFixed(6)) });
+        const lat = Number(parsed.lat.toFixed(6));
+        const lng = Number(parsed.lng.toFixed(6));
+        setCoords({ lat, lng });
+        reverseGeocode(lat, lng);
       }
     } catch {
-      // Ignore malformed messages
+      // Ignore malformed WebView messages
     }
   };
 
@@ -104,20 +199,37 @@ export function OsmAddressPickerModal({
         const feat = json?.features?.[0];
         if (feat) {
           const [lng, lat] = feat.geometry.coordinates;
+          const p = feat.properties || {};
           setCoords({ lat, lng });
-          setPickedLabel(feat.properties?.formatted || q);
+          webViewRef.current?.injectJavaScript(`window.movePin(${lat}, ${lng}); true;`);
+          const street = [p.housenumber, p.street, p.suburb].filter(Boolean).join(', ');
+          setParsedAddr({
+            formattedAddress: p.formatted || q,
+            street: street || p.address_line1 || q,
+            city: p.city || p.county || '',
+            state: p.state || '',
+            pincode: p.postcode || '',
+          });
           return;
         }
       }
-      // Fallback: OpenStreetMap Nominatim
+
       const res = await fetch(
-        `https://nominatim.openstreetmap.org/search?format=json&limit=1&q=${encodeURIComponent(q)}`,
+        `https://nominatim.openstreetmap.org/search?format=jsonv2&addressdetails=1&limit=1&q=${encodeURIComponent(q)}`,
         { headers: { 'User-Agent': 'CalifncoPureWaterApp/1.0' } }
       );
-      const list = (await res.json()) as Array<{ lat: string; lon: string; display_name: string }>;
+      const list = (await res.json()) as Array<{
+        lat: string;
+        lon: string;
+        display_name: string;
+        address?: Record<string, string>;
+      }>;
       if (list?.[0]) {
-        setCoords({ lat: parseFloat(list[0].lat), lng: parseFloat(list[0].lon) });
-        setPickedLabel(list[0].display_name);
+        const lat = parseFloat(list[0].lat);
+        const lng = parseFloat(list[0].lon);
+        setCoords({ lat, lng });
+        webViewRef.current?.injectJavaScript(`window.movePin(${lat}, ${lng}); true;`);
+        setParsedAddr(parseNominatimAddress(list[0].address, list[0].display_name));
       }
     } catch {
       // Allow manual pin fallback if network lookup fails
@@ -173,7 +285,7 @@ export function OsmAddressPickerModal({
 
         <View style={{ flex: 1 }}>
           <WebView
-            key={`${coords.lat}-${coords.lng}`}
+            ref={webViewRef}
             source={{ html: mapHtml }}
             onMessage={handleMessage}
             javaScriptEnabled
@@ -183,14 +295,35 @@ export function OsmAddressPickerModal({
         </View>
 
         <View style={[styles.footer, { backgroundColor: colors.surface, borderTopColor: colors.border }]}>
-          <Text style={[styles.coordText, { color: colors.textMuted }]} numberOfLines={2}>
-            {pickedLabel
-              ? `${pickedLabel} (${coords.lat}, ${coords.lng})`
-              : `Selected Pin: ${coords.lat.toFixed(5)}, ${coords.lng.toFixed(5)} — Tap map to adjust`}
-          </Text>
+          {resolving ? (
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+              <ActivityIndicator size="small" color={colors.primary} />
+              <Text style={{ color: colors.textMuted, fontSize: 12 }}>Resolving address...</Text>
+            </View>
+          ) : (
+            <Text style={[styles.coordText, { color: colors.text }]} numberOfLines={2}>
+              {parsedAddr?.formattedAddress
+                ? parsedAddr.formattedAddress
+                : `Pin: ${coords.lat.toFixed(5)}, ${coords.lng.toFixed(5)} — Tap map to auto-fill address`}
+            </Text>
+          )}
+
           <Pressable
-            onPress={() => onConfirm({ ...coords, formattedAddress: pickedLabel || undefined })}
-            style={[styles.confirmBtn, { backgroundColor: colors.primary }]}
+            disabled={resolving}
+            onPress={() =>
+              onConfirm({
+                ...coords,
+                formattedAddress: parsedAddr?.formattedAddress || undefined,
+                street: parsedAddr?.street || undefined,
+                city: parsedAddr?.city || undefined,
+                state: parsedAddr?.state || undefined,
+                pincode: parsedAddr?.pincode || undefined,
+              })
+            }
+            style={[
+              styles.confirmBtn,
+              { backgroundColor: resolving ? colors.border : colors.primary },
+            ]}
           >
             <Text style={[styles.confirmText, { color: colors.white }]}>Confirm Location</Text>
           </Pressable>
@@ -240,7 +373,7 @@ const styles = StyleSheet.create({
     borderTopWidth: 1,
     gap: Spacing.sm,
   },
-  coordText: { fontSize: 12 },
+  coordText: { fontSize: 13, fontWeight: '600' },
   confirmBtn: {
     paddingVertical: 13,
     borderRadius: Radius.md,

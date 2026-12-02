@@ -253,7 +253,10 @@ export default function ServiceScreen() {
         onClose={() => setMapOpen(false)}
         onConfirm={(loc) => {
           setMapOpen(false);
-          setAddress(loc.formattedAddress || `Lat ${loc.lat}, Lng ${loc.lng}`);
+          const clean =
+            loc.formattedAddress ||
+            [loc.street, loc.city, loc.state, loc.pincode].filter(Boolean).join(', ');
+          setAddress(clean || `Lat ${loc.lat}, Lng ${loc.lng}`);
         }}
       />
     </ScrollView>

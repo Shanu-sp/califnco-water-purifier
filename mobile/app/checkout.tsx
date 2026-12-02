@@ -254,9 +254,11 @@ export default function CheckoutScreen() {
         onConfirm={(loc) => {
           setMapOpen(false);
           setCoords({ lat: loc.lat, lng: loc.lng });
-          if (loc.formattedAddress && !street) {
-            setStreet(loc.formattedAddress);
-          }
+          if (loc.street) setStreet(loc.street);
+          else if (loc.formattedAddress) setStreet(loc.formattedAddress);
+          if (loc.city) setCity(loc.city);
+          if (loc.state) setStateName(loc.state);
+          if (loc.pincode) setPincode(loc.pincode);
         }}
       />
 
