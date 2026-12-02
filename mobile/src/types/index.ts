@@ -54,7 +54,7 @@ export interface CartItem {
 }
 
 export type OrderStatus = 'placed' | 'confirmed' | 'shipped' | 'delivered' | 'cancelled';
-export type PaymentMethod = 'razorpay_test' | 'cod';
+export type PaymentMethod = 'cashfree_sandbox' | 'razorpay_test' | 'cod';
 export type PaymentStatus = 'pending' | 'paid' | 'failed';
 
 export interface OrderItem {
@@ -89,6 +89,7 @@ export interface Order {
   shippingAddress: ShippingAddress;
   paymentMethod: PaymentMethod;
   paymentStatus: PaymentStatus;
+  cashfreeOrderId?: string;
   razorpayOrderId?: string;
   razorpayPaymentId?: string;
   orderStatus: OrderStatus;

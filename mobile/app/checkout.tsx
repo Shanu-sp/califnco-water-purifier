@@ -14,8 +14,13 @@ import { CreditCard, MapPin, Truck } from 'lucide-react-native';
 import { useAuth } from '@/src/context/AuthContext';
 import { useCart } from '@/src/context/CartContext';
 import { useTheme } from '@/src/context/ThemeContext';
-import { createRazorpayTestOrder, createTrustedOrder } from '@/src/services/firestore';
+import {
+  createCashfreeTestOrder,
+  createRazorpayTestOrder,
+  createTrustedOrder,
+} from '@/src/services/firestore';
 import { OsmAddressPickerModal } from '@/src/components/OsmAddressPickerModal';
+import { CashfreeWebViewModal } from '@/src/components/CashfreeWebViewModal';
 import {
   RazorpaySuccessResult,
   RazorpayWebViewModal,
@@ -37,10 +42,15 @@ export default function CheckoutScreen() {
   const [stateName, setStateName] = useState('');
   const [pincode, setPincode] = useState('');
   const [coords, setCoords] = useState<{ lat?: number; lng?: number }>({});
-  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('razorpay_test');
+  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('cashfree_sandbox');
 
   const [mapOpen, setMapOpen] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [cfSession, setCfSession] = useState<{
+    visible: boolean;
+    checkoutUrl: string;
+    cfOrderId: string;
+  }>({ visible: false, checkoutUrl: '', cfOrderId: '' });
   const [rzpSession, setRzpSession] = useState<{
     visible: boolean;
     keyId: string;
@@ -70,7 +80,10 @@ export default function CheckoutScreen() {
 
   const payloadItems = items.map((i) => ({ productId: i.product.id, quantity: i.quantity }));
 
-  const finalizeOrder = async (rzpResult?: RazorpaySuccessResult) => {
+  const finalizeOrder = async (opts?: {
+    cashfreeOrderId?: string;
+    rzpResult?: RazorpaySuccessResult;
+  }) => {
     const result = await createTrustedOrder({
       items: payloadItems,
       shippingAddress: {
@@ -83,11 +96,12 @@ export default function CheckoutScreen() {
         ...(coords.lat && coords.lng ? { lat: coords.lat, lng: coords.lng } : {}),
       },
       paymentMethod,
-      ...(rzpResult
+      ...(opts?.cashfreeOrderId ? { cashfreeOrderId: opts.cashfreeOrderId } : {}),
+      ...(opts?.rzpResult
         ? {
-            razorpayOrderId: rzpResult.razorpay_order_id,
-            razorpayPaymentId: rzpResult.razorpay_payment_id,
-            razorpaySignature: rzpResult.razorpay_signature,
+            razorpayOrderId: opts.rzpResult.razorpay_order_id,
+            razorpayPaymentId: opts.rzpResult.razorpay_payment_id,
+            razorpaySignature: opts.rzpResult.razorpay_signature,
           }
         : {}),
     });
@@ -106,6 +120,13 @@ export default function CheckoutScreen() {
     try {
       if (paymentMethod === 'cod') {
         await finalizeOrder();
+      } else if (paymentMethod === 'cashfree_sandbox') {
+        const session = await createCashfreeTestOrder(payloadItems, phone.trim());
+        setCfSession({
+          visible: true,
+          checkoutUrl: session.checkoutUrl,
+          cfOrderId: session.cfOrderId,
+        });
       } else {
         const session = await createRazorpayTestOrder(payloadItems);
         setRzpSession({
@@ -164,20 +185,20 @@ export default function CheckoutScreen() {
         </Text>
 
         <Pressable
-          onPress={() => setPaymentMethod('razorpay_test')}
+          onPress={() => setPaymentMethod('cashfree_sandbox')}
           style={[
             styles.payOption,
             {
-              borderColor: paymentMethod === 'razorpay_test' ? colors.primary : colors.border,
-              backgroundColor: paymentMethod === 'razorpay_test' ? colors.accentSoft : colors.surface,
+              borderColor: paymentMethod === 'cashfree_sandbox' ? colors.primary : colors.border,
+              backgroundColor: paymentMethod === 'cashfree_sandbox' ? colors.accentSoft : colors.surface,
             },
           ]}
         >
           <CreditCard size={20} color={colors.primary} />
           <View style={{ flex: 1 }}>
-            <Text style={{ color: colors.text, fontWeight: '700' }}>Razorpay (Test Mode)</Text>
+            <Text style={{ color: colors.text, fontWeight: '700' }}>Cashfree Sandbox (Test Mode)</Text>
             <Text style={{ color: colors.textMuted, fontSize: 12 }}>
-              Simulated Card/UPI payment — ₹0 real money charged
+              Simulated Card/UPI/NetBanking — ₹0 real money charged
             </Text>
           </View>
         </Pressable>
@@ -219,9 +240,9 @@ export default function CheckoutScreen() {
             <ActivityIndicator color={colors.white} />
           ) : (
             <Text style={{ color: colors.white, fontSize: 16, fontWeight: '700' }}>
-              {paymentMethod === 'razorpay_test'
-                ? `Pay ${formatINR(subtotal)} (Test Mode)`
-                : `Place Order • ${formatINR(subtotal)}`}
+              {paymentMethod === 'cod'
+                ? `Place Order • ${formatINR(subtotal)}`
+                : `Pay ${formatINR(subtotal)} (Test Mode)`}
             </Text>
           )}
         </Pressable>
@@ -235,6 +256,27 @@ export default function CheckoutScreen() {
           setCoords({ lat: loc.lat, lng: loc.lng });
           if (loc.formattedAddress && !street) {
             setStreet(loc.formattedAddress);
+          }
+        }}
+      />
+
+      <CashfreeWebViewModal
+        visible={cfSession.visible}
+        checkoutUrl={cfSession.checkoutUrl}
+        cfOrderId={cfSession.cfOrderId}
+        onCancel={(reason) => {
+          setCfSession((s) => ({ ...s, visible: false }));
+          Alert.alert('Payment Cancelled', reason || 'Test payment was not completed.');
+        }}
+        onSuccess={async (cfOrderId) => {
+          setCfSession((s) => ({ ...s, visible: false }));
+          setSubmitting(true);
+          try {
+            await finalizeOrder({ cashfreeOrderId: cfOrderId });
+          } catch (err) {
+            Alert.alert('Verification Error', err instanceof Error ? err.message : 'Order failed');
+          } finally {
+            setSubmitting(false);
           }
         }}
       />
@@ -255,7 +297,7 @@ export default function CheckoutScreen() {
           setRzpSession((s) => ({ ...s, visible: false }));
           setSubmitting(true);
           try {
-            await finalizeOrder(result);
+            await finalizeOrder({ rzpResult: result });
           } catch (err) {
             Alert.alert('Verification Error', err instanceof Error ? err.message : 'Order failed');
           } finally {

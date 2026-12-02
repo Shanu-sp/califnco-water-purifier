@@ -113,7 +113,11 @@ export default function OrdersScreen() {
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: Spacing.sm }}>
               <StatusBadge status={item.paymentStatus} />
               <Text style={{ color: colors.textMuted, fontSize: 12 }}>
-                {item.paymentMethod === 'razorpay_test' ? 'Razorpay Test' : 'COD Demo'}
+                {item.paymentMethod === 'cashfree_sandbox'
+                  ? 'Cashfree Sandbox'
+                  : item.paymentMethod === 'razorpay_test'
+                  ? 'Razorpay Test'
+                  : 'COD Demo'}
               </Text>
             </View>
             <Text style={[styles.totalText, { color: colors.primary }]}>

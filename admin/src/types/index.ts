@@ -46,7 +46,7 @@ export interface Product {
 }
 
 export type OrderStatus = 'placed' | 'confirmed' | 'shipped' | 'delivered' | 'cancelled';
-export type PaymentMethod = 'razorpay_test' | 'cod';
+export type PaymentMethod = 'cashfree_sandbox' | 'razorpay_test' | 'cod';
 export type PaymentStatus = 'pending' | 'paid' | 'failed';
 
 export interface OrderItem {

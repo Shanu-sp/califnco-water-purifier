@@ -19,10 +19,43 @@ export default async function handler(req, res) {
       return res.status(400).json({ error: 'Complete shipping address is required.' });
     }
 
-    const paymentMethod = body.paymentMethod === 'razorpay_test' ? 'razorpay_test' : 'cod';
+    const paymentMethod =
+      body.paymentMethod === 'cashfree_sandbox'
+        ? 'cashfree_sandbox'
+        : body.paymentMethod === 'razorpay_test'
+        ? 'razorpay_test'
+        : 'cod';
     let paymentStatus = 'pending';
+    let verifiedCashfreeAmount = null;
 
-    if (paymentMethod === 'razorpay_test') {
+    if (paymentMethod === 'cashfree_sandbox') {
+      const clientId = process.env.CASHFREE_CLIENT_ID || '';
+      const clientSecret = process.env.CASHFREE_CLIENT_SECRET || '';
+      if (!clientId || !clientSecret) {
+        return res.status(500).json({ error: 'Cashfree sandbox credentials not configured.' });
+      }
+      if (!body.cashfreeOrderId) {
+        return res.status(400).json({ error: 'Missing cashfreeOrderId for verification.' });
+      }
+      const cfRes = await fetch(
+        `https://sandbox.cashfree.com/pg/orders/${encodeURIComponent(body.cashfreeOrderId)}`,
+        {
+          headers: {
+            'x-api-version': '2023-08-01',
+            'x-client-id': clientId,
+            'x-client-secret': clientSecret,
+          },
+        }
+      );
+      const cfData = await cfRes.json();
+      if (!cfRes.ok || cfData.order_status !== 'PAID') {
+        return res.status(400).json({
+          error: `Cashfree payment not completed (status: ${cfData?.order_status || 'UNKNOWN'}).`,
+        });
+      }
+      verifiedCashfreeAmount = Number(cfData.order_amount);
+      paymentStatus = 'paid';
+    } else if (paymentMethod === 'razorpay_test') {
       const secret = process.env.RAZORPAY_KEY_SECRET || '';
       if (!secret) {
         return res.status(500).json({ error: 'Razorpay secret not configured on server.' });
@@ -97,6 +130,10 @@ export default async function handler(req, res) {
         });
       }
 
+      if (verifiedCashfreeAmount !== null && Math.abs(verifiedCashfreeAmount - totalAmount) > 1) {
+        throw new Error('Paid Cashfree amount does not match authoritative server total.');
+      }
+
       tx.set(orderRef, {
         orderNumber,
         userId: decoded.uid,
@@ -108,6 +145,7 @@ export default async function handler(req, res) {
         shippingAddress: addr,
         paymentMethod,
         paymentStatus,
+        ...(body.cashfreeOrderId ? { cashfreeOrderId: body.cashfreeOrderId } : {}),
         ...(body.razorpayOrderId ? { razorpayOrderId: body.razorpayOrderId } : {}),
         ...(body.razorpayPaymentId ? { razorpayPaymentId: body.razorpayPaymentId } : {}),
         orderStatus: 'placed',
@@ -119,7 +157,7 @@ export default async function handler(req, res) {
       tx.set(notifRef, {
         userId: decoded.uid,
         title: `Order ${orderNumber} Placed`,
-        body: `Your order of ₹${totalAmount.toLocaleString('en-IN')} has been received.`,
+        body: `Your order of ₹${totalAmount.toLocaleString('en-IN')} (${paymentStatus.toUpperCase()}) has been received.`,
         type: 'order',
         read: false,
         createdAt: FieldValue.serverTimestamp(),

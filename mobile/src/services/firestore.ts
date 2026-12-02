@@ -125,6 +125,7 @@ export interface CreateOrderPayload {
   items: { productId: string; quantity: number }[];
   shippingAddress: ShippingAddress;
   paymentMethod: PaymentMethod;
+  cashfreeOrderId?: string;
   razorpayOrderId?: string;
   razorpayPaymentId?: string;
   razorpaySignature?: string;
@@ -177,4 +178,35 @@ export async function createRazorpayTestOrder(items: { productId: string; quanti
     throw new Error(data?.error || 'Failed to initiate Razorpay test order');
   }
   return data;
+}
+
+export async function createCashfreeTestOrder(
+  items: { productId: string; quantity: number }[],
+  phone: string
+): Promise<{
+  cfOrderId: string;
+  paymentSessionId: string;
+  checkoutUrl: string;
+}> {
+  const baseUrl = getApiBaseUrl();
+  const token = await getIdTokenOrThrow();
+
+  const res = await fetch(`${baseUrl}/api/create-cashfree-order`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({ items, phone }),
+  });
+
+  const data = await res.json();
+  if (!res.ok || !data.paymentSessionId) {
+    throw new Error(data?.error || 'Failed to initiate Cashfree sandbox order');
+  }
+  return {
+    cfOrderId: data.cfOrderId,
+    paymentSessionId: data.paymentSessionId,
+    checkoutUrl: `${baseUrl}/api/cashfree-checkout?session_id=${encodeURIComponent(data.paymentSessionId)}`,
+  };
 }
