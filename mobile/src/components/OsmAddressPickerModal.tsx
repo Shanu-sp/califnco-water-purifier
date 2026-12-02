@@ -81,7 +81,7 @@ export function OsmAddressPickerModal({
   onConfirm,
 }: OsmAddressPickerModalProps) {
   const { colors } = useTheme();
-  const webViewRef = useRef<WebView>(null);
+  const webViewRef = useRef<{ injectJavaScript: (script: string) => void } | null>(null);
 
   const [coords, setCoords] = useState<{ lat: number; lng: number }>({
     lat: initialLat,
@@ -285,7 +285,9 @@ export function OsmAddressPickerModal({
 
         <View style={{ flex: 1 }}>
           <WebView
-            ref={webViewRef}
+            ref={(instance) => {
+              webViewRef.current = instance;
+            }}
             source={{ html: mapHtml }}
             onMessage={handleMessage}
             javaScriptEnabled
