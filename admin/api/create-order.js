@@ -94,16 +94,29 @@ export default async function handler(req, res) {
       const isApprovedDealer = user.role === 'dealer' && user.dealerStatus === 'approved';
       expoPushToken = user.expoPushToken;
 
-      const resolvedItems = [];
+      // Aggregate quantities by productId so each product doc is read & updated once
+      const qtyByProduct = new Map();
       for (const reqItem of body.items) {
         const qty = Math.floor(Number(reqItem.quantity));
         if (!reqItem.productId || qty <= 0) {
           throw new Error('Invalid item quantity.');
         }
-        const prodRef = adminDb.collection('products').doc(reqItem.productId);
-        const prodSnap = await tx.get(prodRef);
+        qtyByProduct.set(reqItem.productId, (qtyByProduct.get(reqItem.productId) || 0) + qty);
+      }
+
+      // Phase 1: Execute ALL Firestore transaction reads before ANY writes
+      const productEntries = Array.from(qtyByProduct.entries());
+      const productRefs = productEntries.map(([pid]) => adminDb.collection('products').doc(pid));
+      const productSnaps = await Promise.all(productRefs.map((ref) => tx.get(ref)));
+
+      const resolvedItems = [];
+      const stockUpdates = [];
+      for (let i = 0; i < productEntries.length; i++) {
+        const [pid, qty] = productEntries[i];
+        const prodRef = productRefs[i];
+        const prodSnap = productSnaps[i];
         if (!prodSnap.exists) {
-          throw new Error(`Product ${reqItem.productId} not found.`);
+          throw new Error(`Product ${pid} not found.`);
         }
         const prod = prodSnap.data();
         const currentStock = Number(prod.stock || 0);
@@ -124,14 +137,19 @@ export default async function handler(req, res) {
           lineTotal,
         });
 
-        tx.update(prodRef, {
-          stock: currentStock - qty,
-          updatedAt: FieldValue.serverTimestamp(),
-        });
+        stockUpdates.push({ prodRef, nextStock: currentStock - qty });
       }
 
       if (verifiedCashfreeAmount !== null && Math.abs(verifiedCashfreeAmount - totalAmount) > 1) {
         throw new Error('Paid Cashfree amount does not match authoritative server total.');
+      }
+
+      // Phase 2: Execute ALL Firestore transaction writes after all reads
+      for (const { prodRef, nextStock } of stockUpdates) {
+        tx.update(prodRef, {
+          stock: nextStock,
+          updatedAt: FieldValue.serverTimestamp(),
+        });
       }
 
       tx.set(orderRef, {
